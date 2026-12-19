@@ -24,8 +24,39 @@ export default function LoginForm({ onSwitch }: LoginFormProps) {
 
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState("");
+  async function resend() {
+    setSending(true);
+    try {
+      const response = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: loginData.email,
+          password: loginData.password,
+        }),
+      });
+      if (response.ok) {
+        setErrors({});
+        setNotice("Ссылка отправлена. Проверьте почту и папку «Спам».");
+      } else if (response.status === 429) {
+        setNotice("Подождите минуту перед повторной отправкой.");
+      } else if (response.status === 403) {
+        setErrors({ password: "Попробуйте войти ещё раз." });
+        setNotice("");
+      } else throw new Error();
+    } catch {
+      setNotice("Не удалось отправить письмо. Повторите через минуту.");
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (sending) return;
+    setNotice("");
 
     const newErrors: Record<string, string> = {};
 
@@ -53,11 +84,12 @@ export default function LoginForm({ onSwitch }: LoginFormProps) {
       });
 
       if (result?.error) {
+        if (result.code === "email-not-verified") {
+          setErrors({ verification: "Для входа подтвердите email." });
+          return;
+        }
         setErrors({
-          password:
-            result.code === "email-not-verified"
-              ? "Подтвердите email — мы отправили ссылку при регистрации"
-              : "Неверный email или пароль",
+          password: "Неверный email или пароль",
         });
         return;
       }
@@ -162,6 +194,24 @@ export default function LoginForm({ onSwitch }: LoginFormProps) {
         )}
       </div>
 
+      {errors.verification && (
+        <div className="text-sm text-slate-700">
+          <p role="alert">{errors.verification}</p>
+          <button
+            type="button"
+            disabled={sending || isSubmitting}
+            onClick={resend}
+            className="mt-2 font-medium text-blue-600 hover:underline disabled:opacity-50"
+          >
+            {sending ? "Отправляем…" : "Отправить ссылку повторно"}
+          </button>
+        </div>
+      )}
+      {notice && (
+        <p role="status" className="text-sm text-slate-700">
+          {notice}
+        </p>
+      )}
       {/* Remember + forgot password */}
       <div className="flex items-center justify-between gap-4">
         <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
