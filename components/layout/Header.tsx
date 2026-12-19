@@ -14,6 +14,11 @@ const pageTitles: Record<string, string> = {
   "/gpa": "Средний балл",
   "/materials": "Материалы",
   "/ai-coach": "AI Exam Coach",
+  "/admin": "Админ-панель",
+  "/admin/users": "Админ-панель · Пользователи",
+  "/admin/subjects": "Админ-панель · Дисциплины",
+  "/admin/schedule": "Админ-панель · Расписание",
+  "/admin/ai-coach": "Админ-панель · AI Coach",
 };
 
 export default function Header() {

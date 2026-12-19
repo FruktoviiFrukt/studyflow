@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import AiDocuments from "@/components/admin/ai-documents";
 import { cn } from "@/lib/utils";
 
 type FacultySubject = {
@@ -399,6 +400,8 @@ export default function AiCoachAdminPage() {
           </table>
         </div>
       )}
+
+      <AiDocuments />
     </div>
   );
 }
