@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/schedule-parser.py": {
+      "includeFiles": "scripts/schedule-import/*.py",
+      "maxDuration": 120
+    }
+  }
+}

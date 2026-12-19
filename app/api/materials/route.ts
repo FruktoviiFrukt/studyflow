@@ -1,14 +1,14 @@
+import { auth } from "@/auth";
+import { stagedFile, keepFile } from "@/lib/server/files";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
-  deleteMaterialFile,
   extensionFromFileName,
   isAllowedSubject,
   materialTypeFromFileName,
   MAX_MATERIAL_BYTES,
   mimeTypeFor,
-  saveMaterialFile,
   toMaterialDto,
   validateTitle,
 } from "@/lib/materials";
@@ -20,6 +20,7 @@ function jsonError(error: string, status: number) {
 }
 
 export async function GET() {
+  if (!(await auth())?.user?.id) return jsonError("Войдите в аккаунт.", 401);
   const records = await prisma.material.findMany({
     orderBy: { uploadedAt: "desc" },
   });
@@ -30,6 +31,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const owner = (await auth())?.user?.id;
+  if (!owner) return jsonError("Войдите в аккаунт.", 401);
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -39,7 +42,6 @@ export async function POST(request: Request) {
 
   const title = String(formData.get("title") ?? "");
   const subject = String(formData.get("subject") ?? "");
-  const file = formData.get("file");
 
   const titleError = validateTitle(title);
   if (titleError) return jsonError(titleError, 400);
@@ -48,18 +50,9 @@ export async function POST(request: Request) {
     return jsonError("Выберите предмет.", 400);
   }
 
-  if (!(file instanceof File)) {
-    return jsonError("Прикрепите файл.", 400);
-  }
-
-  if (file.size <= 0) {
-    return jsonError("Файл пустой.", 400);
-  }
-
-  if (file.size > MAX_MATERIAL_BYTES) {
-    return jsonError("Файл слишком большой. Максимум — 50 МБ.", 400);
-  }
-
+  const upload = await stagedFile(formData, owner, MAX_MATERIAL_BYTES);
+  if (!upload) return jsonError("Загрузите файл заново (до 50 МБ).", 400);
+  const { file } = upload;
   const type = materialTypeFromFileName(file.name);
   if (!type) {
     return jsonError(
@@ -86,29 +79,31 @@ export async function POST(request: Request) {
   const id = crypto.randomUUID();
   const storageKey = `${id}${ext}`;
 
-  await saveMaterialFile(storageKey, bytes);
-
   try {
-    const record = await prisma.material.create({
-      data: {
-        id,
-        title: title.trim(),
-        subject,
-        type,
-        size: file.size,
-        originalName: file.name,
-        storageKey,
-        mimeType: mimeTypeFor(type, file.type),
-        contentHash,
+    const record = await prisma.$transaction(
+      async (tx) => {
+        await keepFile(tx, upload.key, owner, storageKey, file.size);
+        return tx.material.create({
+          data: {
+            id,
+            title: title.trim(),
+            subject,
+            type,
+            size: file.size,
+            originalName: file.name,
+            storageKey,
+            mimeType: mimeTypeFor(type, ""),
+            contentHash,
+          },
+        });
       },
-    });
-
+      { timeout: 30000 },
+    );
     return NextResponse.json(
       { material: toMaterialDto(record) },
       { status: 201 },
     );
   } catch (error) {
-    await deleteMaterialFile(storageKey);
     if (
       typeof error === "object" &&
       error !== null &&

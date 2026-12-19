@@ -1,4 +1,5 @@
 "use client";
+import { uploadParts } from "@/lib/upload";
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -143,6 +144,7 @@ export default function Materials() {
     formData.append("title", payload.title);
     formData.append("subject", payload.subject);
     formData.append("file", payload.file);
+    await uploadParts(formData, 50);
 
     const response = await fetch("/api/materials", {
       method: "POST",

@@ -1,5 +1,8 @@
+import { fileStream, keepFile, stagedFile } from "./files";
+import { createHmac } from "node:crypto";
+import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, unlink } from "node:fs/promises";
+import { readFile, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -297,7 +300,11 @@ export async function importSchedule(request: Request) {
   const stage = form.get("stage");
   if (stage !== "preview" && stage !== "confirm")
     fail("Сначала распознайте PDF и подтвердите сопоставление предметов.");
-  const file = form.get("file");
+  const owner = (await auth())?.user?.id;
+  if (!owner) throw new HttpError(401, "Войдите в аккаунт.");
+  const upload = await stagedFile(form, owner, 20 * 1024 * 1024);
+  if (!upload) throw new HttpError(400, "Выберите PDF до 20 МБ заново.");
+  const { file } = upload;
   if (
     !(file instanceof File) ||
     !file.size ||
@@ -345,9 +352,7 @@ export async function importSchedule(request: Request) {
   if (bytes.subarray(0, 5).toString() !== "%PDF-")
     fail("Файл не похож на PDF.");
   const key = `${randomUUID()}.pdf`,
-    location = path.join(root, key);
-  await mkdir(root, { recursive: true });
-  await writeFile(location, bytes, { flag: "wx" });
+    location = path.join(tmpdir(), key);
   const parserScript =
     kind === "ASSESSMENT"
       ? "scripts/schedule-import/parse_assessment_pdf.py"
@@ -355,12 +360,43 @@ export async function importSchedule(request: Request) {
   try {
     let extracted: { lessons: AdminLesson[]; warnings: string[] };
     try {
-      const { stdout } = await execute(
-        process.env.SCHEDULE_PYTHON || "python",
-        ["-X", "utf8", path.resolve(parserScript), location],
-        { timeout: 90000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
-      );
-      extracted = JSON.parse(stdout);
+      if (process.env.VERCEL) {
+        const secret = process.env.AUTH_SECRET;
+        const host =
+          process.env.VERCEL_ENV === "production"
+            ? "studyflow-rho-two.vercel.app"
+            : process.env.VERCEL_URL;
+        if (!secret || !host) throw new Error("Missing parser settings");
+        const payload = JSON.stringify({
+          key: upload.key,
+          owner,
+          kind,
+          time: Date.now(),
+        });
+        const signature = createHmac("sha256", secret)
+          .update("schedule:" + payload)
+          .digest("hex");
+        const parsed = await fetch(`https://${host}/api/schedule-parser`, {
+          method: "POST",
+          body: payload,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Schedule-Signature": signature,
+          },
+          redirect: "error",
+          signal: AbortSignal.timeout(100000),
+        });
+        if (!parsed.ok) throw new Error("PDF parser failed");
+        extracted = await parsed.json();
+      } else {
+        await writeFile(location, bytes, { flag: "wx" });
+        const { stdout } = await execute(
+          process.env.SCHEDULE_PYTHON || "python",
+          ["-X", "utf8", path.resolve(parserScript), location],
+          { timeout: 90000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+        );
+        extracted = JSON.parse(stdout);
+      }
     } catch {
       throw new HttpError(
         422,
@@ -374,7 +410,7 @@ export async function importSchedule(request: Request) {
         select: { id: true, name: true, code: true, status: true },
         orderBy: { name: "asc" },
       });
-      await unlink(location);
+
       return {
         ...previewSubjectMatches(names, catalog, lessons.length),
         warnings: extracted.warnings,
@@ -387,6 +423,7 @@ export async function importSchedule(request: Request) {
     return await prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(735026151)`;
+        await keepFile(tx, upload.key, owner, key, file.size);
         const subjects = await resolveImportSubjects(tx, choices);
         const mappedLessons = lessons.map((l) => ({
           ...l,
@@ -452,9 +489,8 @@ export async function importSchedule(request: Request) {
       },
       { timeout: 120000 },
     );
-  } catch (error) {
-    await unlink(location).catch(() => {});
-    throw error;
+  } finally {
+    if (!process.env.VERCEL) await unlink(location).catch(() => {});
   }
 }
 
@@ -469,7 +505,7 @@ export async function changeSchedule(request: Request, id: string) {
     typeof body.version !== "string"
   )
     fail("Некорректное действие.");
-  let removedFile: string | null = null;
+
   const result = await prisma.$transaction(
     async (tx) => {
       // All mutations share a DB lock: publishing cannot race with a draft edit.
@@ -497,7 +533,9 @@ export async function changeSchedule(request: Request, id: string) {
               where: { sourceFileKey: record.sourceFileKey },
             }))
           )
-            removedFile = record.sourceFileKey;
+            await tx.filePart.deleteMany({
+              where: { key: record.sourceFileKey, expires: null },
+            });
           return { deleted: true };
         }
         if (body.action === "save") {
@@ -577,12 +615,6 @@ export async function changeSchedule(request: Request, id: string) {
     },
     { timeout: 120000 },
   );
-  if (removedFile && /^[a-f0-9-]{36}\.pdf$/.test(removedFile))
-    await unlink(path.join(root, removedFile)).catch(() => {
-      console.error(
-        "[schedule] Failed to remove an orphan PDF after draft deletion.",
-      );
-    });
   return result;
 }
 
@@ -596,12 +628,18 @@ export async function sourcePdf(id: string) {
     !/^[a-f0-9-]{36}\.pdf$/.test(record.sourceFileKey)
   )
     throw new HttpError(404, "PDF не найден.");
-  return new Response(await readFile(path.join(root, record.sourceFileKey)), {
-    headers: {
-      "Content-Type": "application/pdf",
-      "Content-Disposition": "inline; filename=schedule.pdf",
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
+  const stream = await fileStream(record.sourceFileKey);
+  if (!stream && process.env.VERCEL) throw new HttpError(404, "PDF не найден.");
+  return new Response(
+    stream ??
+      new Uint8Array(await readFile(path.join(root, record.sourceFileKey))),
+    {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": "inline; filename=schedule.pdf",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
     },
-  });
+  );
 }
