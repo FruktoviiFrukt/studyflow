@@ -417,3 +417,14 @@ model Material {
 
   @@index([uploadedAt])
 }
+
+model FilePart {
+  key     String
+  part    Int
+  data    Bytes
+  owner   String?
+  expires DateTime?
+
+  @@id([key, part])
+  @@index([expires])
+}

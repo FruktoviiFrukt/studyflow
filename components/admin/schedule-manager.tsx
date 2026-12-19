@@ -1,4 +1,5 @@
 "use client";
+import { uploadParts } from "@/lib/upload";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -672,6 +673,7 @@ export default function ScheduleManager() {
               setBusy(true);
               setError("");
               try {
+                await uploadParts(form, 20);
                 const r = await fetch("/api/admin/schedule", {
                   method: "POST",
                   body: form,

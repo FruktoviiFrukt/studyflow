@@ -1,4 +1,4 @@
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   SUBJECTS,
@@ -99,25 +99,8 @@ export function storagePath(storageKey: string): string {
   return full;
 }
 
-export async function saveMaterialFile(
-  storageKey: string,
-  bytes: Buffer,
-): Promise<void> {
-  const fullPath = storagePath(storageKey);
-  await mkdir(path.dirname(fullPath), { recursive: true });
-  await writeFile(fullPath, bytes);
-}
-
 export async function readMaterialFile(storageKey: string): Promise<Buffer> {
   return readFile(storagePath(storageKey));
-}
-
-export async function deleteMaterialFile(storageKey: string): Promise<void> {
-  try {
-    await unlink(storagePath(storageKey));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
 }
 
 export function contentDisposition(
