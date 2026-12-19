@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useId, useState } from "react";
 import { usePathname } from "next/navigation";
+import { useSession } from "next-auth/react";
 import {
   BookOpen,
   CalendarDays,
@@ -10,6 +11,7 @@ import {
   ChevronDown,
   LayoutDashboard,
   ListTodo,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -27,6 +29,7 @@ const items = [
   { name: "Материалы", href: "/materials", icon: BookOpen },
   { name: "AI Exam Coach", href: "/ai-coach", icon: Sparkles },
 ];
+const adminItem = { name: "Админ-панель", href: "/admin", icon: ShieldCheck };
 
 export default function Navigation({
   onNavigate,
@@ -34,6 +37,8 @@ export default function Navigation({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const { data: session } = useSession();
+  const links = session?.user?.role === "ADMIN" ? [...items, adminItem] : items;
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const scheduleMenuId = useId();
   return (
@@ -41,15 +46,16 @@ export default function Navigation({
       aria-label="Основная навигация"
       className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto"
     >
-      {items.map(({ name, href, icon: Icon }) => {
+      {links.map(({ name, href, icon: Icon }) => {
         const isSchedule = href === "/schedule";
         const hasChildren = isSchedule;
         const open = scheduleOpen;
         const menuId = scheduleMenuId;
         const children = scheduleLinks;
-        const active = hasChildren
-          ? pathname === href || pathname.startsWith(`${href}/`)
-          : pathname === href;
+        const active =
+          hasChildren || href === "/admin"
+            ? pathname === href || pathname.startsWith(`${href}/`)
+            : pathname === href;
         return (
           <div key={href}>
             {hasChildren ? (
